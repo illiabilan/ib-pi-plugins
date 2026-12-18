@@ -44,6 +44,11 @@ const GH_WRITE = {
   variable: new Set(["set", "delete"]),
   gist: new Set(["create", "delete", "edit"]),
   cache: new Set(["delete"]),
+  stack: new Set([
+    "init", "add", "checkout", "switch", "modify", "unstack", "delete",
+    "submit", "sync", "rebase", "push", "link", "merge",
+    "up", "down", "top", "bottom", "trunk",
+  ]),
 };
 
 /** Service CLI write commands: first one or two words after the script path. */

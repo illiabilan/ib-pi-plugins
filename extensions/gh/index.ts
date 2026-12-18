@@ -80,7 +80,15 @@ function run(
         // SIGKILL the direct child on timeout; a hung grandchild can still hold the pipe
         // open a little longer, so the reported duration may exceed the nominal timeout.
         killSignal: "SIGKILL",
-        env: { ...process.env, GH_PAGER: "cat", PAGER: "cat", GH_PROMPT_DISABLED: "1", CLICOLOR: "0", NO_COLOR: "1" },
+        env: {
+          ...process.env,
+          GH_PAGER: "cat",
+          PAGER: "cat",
+          GH_PROMPT_DISABLED: "1",
+          GH_STACK_NO_UPDATE_NOTIFIER: "1",
+          CLICOLOR: "0",
+          NO_COLOR: "1",
+        },
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (e: any) {
@@ -124,6 +132,12 @@ Install it, then re-run:
   other:  https://cli.github.com/manual/installation
 Then authenticate once with:  gh auth login`;
 
+const STACK_NOT_INSTALLED_HELP = `The GitHub Stacked PRs CLI extension (\`github/gh-stack\`) is not installed.
+
+Install it, then re-run:
+  gh extension install github/gh-stack
+Requires gh v2.0+ and Git 2.36+.`;
+
 /** Map a failed gh invocation onto a status + actionable message. Order matters: most specific first. */
 function classify(r: Run, ctxHint: string): { status: GhStatus; message: string } {
   const raw = `${r.stderr}\n${r.stdout}`.trim();
@@ -135,11 +149,55 @@ function classify(r: Run, ctxHint: string): { status: GhStatus; message: string 
     return { status: "error", message: `gh timed out after ${GH_TIMEOUT_MS / 1000}s (${ctxHint}). Network or gh hang?` };
   if (r.spawnError) return { status: "error", message: `Could not run gh: ${r.spawnError}` };
 
+  if (ctxHint.startsWith("stack_") && /unknown command ["']?stack["']?/.test(low))
+    return { status: "not_installed", message: STACK_NOT_INSTALLED_HELP };
+
   if (/no git remotes found|none of the git remotes|not a git repository|could not determine base repository/.test(low))
     return {
       status: "no_remote",
       message: `${raw}\n\nThis directory has no GitHub remote that gh recognises. Either run from a cloned GitHub repo, or pass repo:"OWNER/REPO" to target one explicitly (e.g. {"action":"${ctxHint}","repo":"cli/cli"}).`,
     };
+
+  if (ctxHint.startsWith("stack_")) {
+    if (r.code === 2)
+      return {
+        status: "not_found",
+        message: `${raw}\n\nNot in a stack (or stack not found). Start one with {"action":"stack_init","branches":["..."]} or check one out with {"action":"stack_checkout","number":...}.`,
+      };
+    if (r.code === 3)
+      return {
+        status: "error",
+        message:
+          ctxHint === "stack_sync"
+            ? `${raw}\n\nRebase conflict detected; stack_sync restored all branches to their pre-sync state. Run {"action":"stack_rebase"} to stop at the conflict, resolve the conflicted files, run git add, then run {"action":"stack_rebase","rebase_mode":"continue"} (or "abort").`
+            : `${raw}\n\nRebase conflict detected. Resolve the conflicted files, run git add on them, then run {"action":"stack_rebase","rebase_mode":"continue"} (or {"action":"stack_rebase","rebase_mode":"abort"} to restore all branches).`,
+      };
+    if (r.code === 6)
+      return {
+        status: "error",
+        message: `${raw}\n\nThe current branch belongs to multiple stacks. Check out a branch unique to the target stack with {"action":"stack_checkout","branch":"..."} or pass an explicit stack number.`,
+      };
+    if (r.code === 7)
+      return {
+        status: "error",
+        message: `${raw}\n\nA stack rebase is already in progress. Finish it with {"action":"stack_rebase","rebase_mode":"continue"} or cancel it with {"action":"stack_rebase","rebase_mode":"abort"}.`,
+      };
+    if (r.code === 8)
+      return {
+        status: "error",
+        message: `${raw}\n\nThe stack catalog is locked by another \`gh stack\` process. Wait ~5 seconds and retry — do not delete lock files.`,
+      };
+    if (r.code === 9)
+      return {
+        status: "error",
+        message: `${raw}\n\nGitHub Stacked PRs are not enabled on this repository. Tell the user rather than retrying.`,
+      };
+    if (r.code === 10)
+      return {
+        status: "error",
+        message: `${raw}\n\nAn interrupted \`gh stack modify\` session is blocking stack operations. Tell the user to run \`gh stack modify --abort\` in their terminal (modify is TUI-only).`,
+      };
+  }
 
   if (
     /you are not logged into any github|gh auth login|bad credentials|http 401|authentication failed|requires authentication/.test(
@@ -240,6 +298,7 @@ const READ_ACTIONS = [
   "run_view",
   "run_log",
   "workflow_list",
+  "stack_view",
 ] as const;
 
 const WRITE_ACTIONS = [
@@ -252,6 +311,16 @@ const WRITE_ACTIONS = [
   "run_rerun",
   "run_cancel",
   "workflow_run",
+  "stack_init",
+  "stack_add",
+  "stack_checkout",
+  "stack_push",
+  "stack_submit",
+  "stack_sync",
+  "stack_rebase",
+  "stack_link",
+  "stack_merge",
+  "stack_unstack",
 ] as const;
 
 const actionEnum = [...READ_ACTIONS, ...WRITE_ACTIONS] as const;
@@ -263,16 +332,18 @@ const schema = Type.Object({
     {
       description:
         "Read: auth_status, repo_info, pr_list, pr_view, pr_diff, pr_checks, search_prs, search_issues, issue_view, " +
-        "run_list, run_view, run_log, workflow_list. " +
+        "run_list, run_view, run_log, workflow_list, stack_view. " +
         "Write (preview-first, needs confirm_token): pr_create, pr_edit, pr_comment, pr_ready, pr_merge, issue_comment, " +
-        "run_rerun, run_cancel, workflow_run.",
+        "run_rerun, run_cancel, workflow_run, stack_init, stack_add, stack_checkout, stack_push, stack_submit, " +
+        "stack_sync, stack_rebase, stack_link, stack_merge, stack_unstack.",
     },
   ),
   number: Type.Optional(
     Type.Union([Type.Number(), Type.String()], {
       description:
         "PR/issue number (or a PR URL/branch name). For run_view/run_log/run_rerun/run_cancel it is the workflow RUN id " +
-        "(an Actions run URL works too). Omit for pr_* to use the current branch's PR, and for run_* to use the latest run on the current branch.",
+        "(an Actions run URL works too). For stack_checkout/stack_merge/stack_unstack it is a stack or PR number (stack_checkout also accepts PR URL). " +
+        "Omit for pr_* to use the current branch's PR, and for run_* to use the latest run on the current branch.",
     }),
   ),
   repo: Type.Optional(
@@ -281,7 +352,7 @@ const schema = Type.Object({
   state: Type.Optional(Type.String({ description: "Filter: open | closed | merged | all (pr_list, search_*)." })),
   author: Type.Optional(Type.String({ description: 'Filter by author login, or "@me" (pr_list, search_*).' })),
   base: Type.Optional(
-    Type.String({ description: "Base branch. Filter for pr_list; target branch for pr_create (default: repo default branch)." }),
+    Type.String({ description: "Base branch. Filter for pr_list; target branch for pr_create (default: repo default branch); trunk branch for stack_init / stack_link." }),
   ),
   head: Type.Optional(Type.String({ description: "Head branch for pr_create (default: current git branch)." })),
   search: Type.Optional(Type.String({ description: "Free-text GitHub search qualifier string for pr_list (gh pr list --search)." })),
@@ -305,7 +376,7 @@ const schema = Type.Object({
     Type.Union([Type.String(), Type.Array(Type.String())], { description: "Labels for pr_create / pr_edit." }),
   ),
   merge_method: Type.Optional(
-    Type.String({ description: "pr_merge: squash (default) | merge | rebase. Merging is irreversible." }),
+    Type.String({ description: "pr_merge / stack_merge: squash | merge | rebase (pr_merge defaults to squash; stack_merge defaults to gh-stack last used). Merging is irreversible." }),
   ),
   delete_branch: Type.Optional(Type.Boolean({ description: "pr_merge: delete the head branch after merging." })),
   body_limit: Type.Optional(
@@ -323,7 +394,58 @@ const schema = Type.Object({
     }),
   ),
   branch: Type.Optional(
-    Type.String({ description: "Branch filter for run_list (default for run_* resolution: the current git branch)." }),
+    Type.String({ description: "Branch filter for run_list (default for run_* resolution: the current git branch); target branch for stack_add / stack_checkout / stack_rebase." }),
+  ),
+  branches: Type.Optional(
+    Type.Union([Type.String(), Type.Array(Type.String())], {
+      description:
+        "Ordered branch names (bottom to top) for stack_init (1+), or branch names / PR numbers / PR URLs / [stackNumber, ...items] for stack_link (2+).",
+    }),
+  ),
+  direction: Type.Optional(
+    Type.String({
+      description: "stack_checkout relative navigation: up | down | top | bottom | trunk (mutually exclusive with branch/number).",
+    }),
+  ),
+  open: Type.Optional(
+    Type.Boolean({
+      description: "stack_submit / stack_link: pass --open to mark new and existing PRs ready for review (default: new PRs are drafts).",
+    }),
+  ),
+  remote: Type.Optional(
+    Type.String({
+      description: "Git remote name (--remote) for stack_push, stack_submit, stack_sync, stack_rebase, stack_link.",
+    }),
+  ),
+  no_atomic: Type.Optional(
+    Type.Boolean({
+      description: "Pass --no-atomic to allow partial branch pushes on stack_push, stack_submit, stack_sync, stack_link.",
+    }),
+  ),
+  prune: Type.Optional(
+    Type.Boolean({
+      description: "stack_sync: pass --prune to delete local branches for merged PRs.",
+    }),
+  ),
+  accept_base_change: Type.Optional(
+    Type.Boolean({
+      description: "stack_sync / stack_rebase: pass --accept-base-change to rebase onto a retargeted base.",
+    }),
+  ),
+  no_trunk: Type.Optional(
+    Type.Boolean({
+      description: "stack_rebase: pass --no-trunk to skip fetching and rebasing with trunk.",
+    }),
+  ),
+  rebase_mode: Type.Optional(
+    Type.String({
+      description: "stack_rebase mode: all (default) | upstack | downstack | continue | abort.",
+    }),
+  ),
+  local: Type.Optional(
+    Type.Boolean({
+      description: "stack_unstack: pass --local to remove local tracking only, keeping the stack on GitHub.",
+    }),
   ),
   event: Type.Optional(Type.String({ description: "run_list: trigger event filter, e.g. push | pull_request | schedule | workflow_dispatch." })),
   status: Type.Optional(
@@ -390,6 +512,11 @@ const GH_WRITE_SUBCOMMANDS: Record<string, string[]> = {
   cache: ["delete"],
   auth: ["logout", "login", "refresh", "setup-git"],
   "project": ["create", "edit", "delete", "item-add", "item-edit", "item-delete", "field-create", "field-delete"],
+  stack: [
+    "init", "add", "checkout", "switch", "modify", "unstack", "delete",
+    "submit", "sync", "rebase", "push", "link", "merge",
+    "up", "down", "top", "bottom", "trunk",
+  ],
 };
 
 /** Suggested gh-tool action for the blocked bash command, when there is a direct equivalent. */
@@ -403,6 +530,22 @@ const SUGGESTED_ACTION: Record<string, string> = {
   "run rerun": "run_rerun",
   "run cancel": "run_cancel",
   "workflow run": "workflow_run",
+  "stack init": "stack_init",
+  "stack add": "stack_add",
+  "stack checkout": "stack_checkout",
+  "stack unstack": "stack_unstack",
+  "stack delete": "stack_unstack",
+  "stack submit": "stack_submit",
+  "stack sync": "stack_sync",
+  "stack rebase": "stack_rebase",
+  "stack push": "stack_push",
+  "stack link": "stack_link",
+  "stack merge": "stack_merge",
+  "stack up": "stack_checkout",
+  "stack down": "stack_checkout",
+  "stack top": "stack_checkout",
+  "stack bottom": "stack_checkout",
+  "stack trunk": "stack_checkout",
 };
 
 /** Shell words that can legitimately precede the real command in a segment. */
@@ -693,6 +836,85 @@ function resolveJob(jobs: any[], want: string): { id?: string; name?: string; er
   };
 }
 
+const STACK_DIRECTIONS = ["up", "down", "top", "bottom", "trunk"] as const;
+const STACK_REBASE_MODES = ["all", "upstack", "downstack", "continue", "abort"] as const;
+
+type StackViewBranch = {
+  name: string;
+  head?: string;
+  base?: string;
+  isCurrent: boolean;
+  isMerged: boolean;
+  isQueued: boolean;
+  needsRebase: boolean;
+  pr?: { number: number; url?: string; state: string };
+};
+
+type StackViewJson = {
+  trunk: string;
+  currentBranch: string;
+  branches: StackViewBranch[];
+};
+
+async function checkStackInstalled(cwd: string, signal?: AbortSignal): Promise<{ status: GhStatus; message: string } | null> {
+  const r = await gh(["stack", "--version"], { cwd, signal, timeout: 15_000 });
+  if (r.code === 0) return null;
+  return classify(r, "stack_view");
+}
+
+async function fetchStackView(
+  action: string,
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<{ stack?: StackViewJson; failure?: { status: GhStatus; message: string } }> {
+  const r = await gh(["stack", "view", "--json"], { cwd, signal });
+  if (r.code !== 0) return { failure: classify(r, action) };
+  const stack = jsonOut<StackViewJson>(r);
+  if (!stack || !Array.isArray(stack.branches)) {
+    return {
+      failure: {
+        status: "error",
+        message: `gh stack view --json returned unparseable output.\n\nRaw output:\n${cap(`${r.stdout}${r.stderr}`.trim() || "(empty)", 400, "gh stack view output")}`,
+      },
+    };
+  }
+  return { stack };
+}
+
+function formatStackBranch(b: StackViewBranch): string {
+  const pointer = b.isCurrent ? "»" : "├";
+  const marker = b.isMerged ? "✓" : b.isQueued ? "◎" : b.needsRebase ? "⚠" : b.pr ? "○" : "•";
+  const currentTag = b.isCurrent ? " (current)" : "";
+  const prTag = b.pr ? `PR #${b.pr.number} [${b.pr.state}]` : "[no PR]";
+  const rebaseTag = b.needsRebase ? " (needs rebase)" : "";
+  const shaTag = b.head ? ` @${b.head.slice(0, 7)}` : "";
+  const lines = [`${pointer} ${marker} ${b.name}${currentTag}  ${prTag}${rebaseTag}${shaTag}`];
+  if (b.pr?.url) lines.push(`│   ${b.pr.url}`);
+  return lines.join("\n");
+}
+
+function formatStackView(s: StackViewJson): string {
+  const lines: string[] = [`Stack (${s.branches.length} branches on ${s.trunk}; current: ${s.currentBranch})`, ""];
+  for (let i = s.branches.length - 1; i >= 0; i--) lines.push(formatStackBranch(s.branches[i]));
+  lines.push(`└ ${s.trunk} (trunk)`);
+
+  const active = s.branches.filter((b) => !b.isMerged && !b.isQueued);
+  const needsRebase = active.some((b) => b.needsRebase);
+  const missingPr = active.some((b) => !b.pr);
+  const hints: string[] = [];
+  if (needsRebase) {
+    hints.push('Rebase needed: {"action":"stack_rebase"} or {"action":"stack_sync"}');
+  } else if (missingPr) {
+    hints.push('Create/update PRs: {"action":"stack_submit"} (drafts) or {"action":"stack_submit","open":true}');
+  } else if (active.length) {
+    hints.push('Sync: {"action":"stack_sync"}   Merge stack: {"action":"stack_merge"}');
+  }
+  if (hints.length) {
+    lines.push("", ...hints);
+  }
+  return lines.join("\n");
+}
+
 /* ------------------------------------------------------- write previews */
 
 type WritePlan = {
@@ -774,19 +996,22 @@ export default function (pi: ExtensionAPI) {
 
 Read PRs/issues: auth_status, repo_info, pr_list (author/state/base/search), pr_view (number, or the current branch's PR: state, base<-head, checks, reviews, body), pr_diff (per-file stat; patch:true for the raw patch), pr_checks, search_prs, search_issues, issue_view.
 Read CI (Actions): run_list (workflow/branch/status/event filters), run_view (a run's jobs + failed steps + job ids), run_log (failed-step logs, or one job's full log via job:"<name|id>"), workflow_list.
-Write: pr_create, pr_edit, pr_comment, pr_ready, pr_merge, issue_comment, run_rerun (failed_only / job), run_cancel, workflow_run.
+Read Stacked PRs: stack_view (current stack hierarchy, PR links/states, rebase status).
+Write: pr_create, pr_edit, pr_comment, pr_ready, pr_merge, issue_comment, run_rerun (failed_only / job), run_cancel, workflow_run, stack_init, stack_add, stack_checkout, stack_push, stack_submit, stack_sync, stack_rebase, stack_link, stack_merge, stack_unstack.
 
 CI triage loop: pr_checks (failing run ids) -> run_view (which job/step) -> run_log (why) -> run_rerun {failed_only:true} (retry only what failed). run_* accept the run id in \`number\`, or omit it for the latest run on the current branch.
+Stacked PRs (\`gh stack\`): stack_init -> stack_add -> stack_submit (creates/links stack PRs; open:true for ready) -> stack_view / stack_sync / stack_rebase / stack_merge.
 
 Writes never auto-run, but you do NOT ask for permission in prose first: just call the action. In an interactive session the user gets a confirm dialog with the resolved payload and decides there — one decision, no extra turn. In a non-interactive session the call instead returns the payload + a one-time confirm_token bound to a hash of it; relay that and repeat the identical call with confirm_token once the user approves. Any change to the payload (even one body character) voids the token.
 
 Examples:
   {"action":"pr_view"}   {"action":"pr_list","author":"@me","limit":5}   {"action":"search_prs","query":"PROJ-48283"}
+  {"action":"stack_view"}   {"action":"stack_init","branches":["auth","api"]}   {"action":"stack_submit","open":true}
   {"action":"pr_create","base":"main","title":"Add upsell telemetry","body":"## What\\n- adds \`Telemetry\` hooks\\n"}  -> preview
   same call + "confirm_token":"gh-1a2b3c4d5e6f"  -> executes, only after the user approved that exact payload
 
 Every result ends with "gh_status:" — ok | preview_pending_approval | refused_unapproved | declined | auth_error | not_installed | no_remote | not_found | error.`,
-    promptSnippet: "GitHub PRs/issues via gh CLI: view/list/search/diff/checks + preview-gated PR create/edit/comment/merge",
+    promptSnippet: "GitHub PRs/issues/CI and stacked PRs via gh CLI (gh-stack): view/list/search/diff/checks + preview-gated writes",
     promptGuidelines: [
       "Use gh for anything GitHub (PRs, issues, checks, PR search) instead of running the `gh` CLI or `curl api.github.com` through bash — gh takes title/body as plain parameters and passes them to the CLI over argv/stdin, so multi-line bodies with backticks, quotes or emoji need no shell escaping.",
       "gh write actions (pr_create, pr_edit, pr_comment, pr_ready, pr_merge, issue_comment) mutate a real, externally visible GitHub repo, so the tool itself asks the user — do not pre-ask in prose, and do not summarize the payload before calling. Call the action once with the full parameters: interactive sessions show a confirm dialog, and if the reply instead comes back as a preview + confirm_token, relay it verbatim and repeat the call with the token after the user approves. Never invent or reuse a confirm_token, and never call a write action twice in one turn.",
@@ -800,7 +1025,9 @@ Every result ends with "gh_status:" — ok | preview_pending_approval | refused_
       "gh run_cancel aborts an in-progress run and workflow_run dispatches a new one (workflow_dispatch, with ref + inputs) — both are real CI mutations, so call them once and let the tool's approval step handle the confirmation.",
       "A gh preview caps the DISPLAYED body at 4000 chars; the body actually sent to GitHub is never truncated, so a \"truncated at 4000 of N chars\" note in a preview is a display cap only and is not a reason to shorten the body.",
       "Pass body_limit:0 to gh pr_view/issue_view when the question is only about state, branches, checks or reviews — PR templates are long and the body is usually the biggest part of the output.",
-      "Running a mutating `gh` command (gh pr create/merge/edit/comment/ready, gh issue comment, gh api -X POST/PATCH/DELETE, ...) through bash is blocked while the gh tool is active, because it would skip the payload preview. If a bash gh command is blocked, use the corresponding gh action; if there is no matching action, tell the user the command instead of looking for another way to run it.",
+      "Use gh `stack_*` actions (backed by `github/gh-stack`) for stacked PR workflows instead of mutating `gh stack` commands in bash: inspect with `stack_view`, publish with `stack_submit` (`open:true` for ready PRs; defaults to drafts), and merge stacks with `stack_merge` (never `pr_merge`).",
+      "Never run TUI-only `gh stack modify` or `gh stack switch`; navigate with gh `stack_checkout` (`direction` or `branch`/`number`), and restructure via `stack_unstack` + `stack_init` + `stack_submit`.",
+      "Running a mutating `gh` command (gh pr create/merge/edit/comment/ready, gh issue comment, gh api -X POST/PATCH/DELETE, gh stack ...) through bash is blocked while the gh tool is active, because it would skip the payload preview. If a bash gh command is blocked, use the corresponding gh action; if there is no matching action, tell the user the command instead of looking for another way to run it.",
     ],
     parameters: schema,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
@@ -1232,10 +1459,20 @@ Every result ends with "gh_status:" — ok | preview_pending_approval | refused_
               ].join("\n"),
             );
           }
+
+          case "stack_view": {
+            if (params.repo?.trim())
+              return bad('stack_* actions operate on the local git repository in cwd and do not support repo:"OWNER/REPO".');
+            const { stack, failure } = await fetchStackView("stack_view", cwd, signal);
+            if (failure) return fin(failure.message, failure.status);
+            return fin(formatStackView(stack!));
+          }
         }
 
         /* ------------------------------------------------------------ writes */
         if (!writeSet.has(params.action)) return bad(`Unknown action '${params.action}'. Valid: ${actionEnum.join(", ")}`);
+        if (String(params.action).startsWith("stack_") && params.repo?.trim())
+          return bad('stack_* actions operate on the local git repository in cwd and do not support repo:"OWNER/REPO".');
 
         const rc = await repoContext(params, cwd, signal);
         if (rc.failure) return fin(rc.failure.message, rc.failure.status);
@@ -1502,6 +1739,353 @@ Every result ends with "gh_status:" — ok | preview_pending_approval | refused_
             break;
           }
 
+          case "stack_init": {
+            let branches = toArr(params.branches);
+            if (!branches.length && params.branch?.trim()) branches = [params.branch.trim()];
+            if (!branches.length) return bad("branches is required for action=stack_init (provide 1 or more branch names, bottom to top).");
+            const missing = await checkStackInstalled(cwd, signal);
+            if (missing) return fin(missing.message, missing.status);
+            const base = params.base?.trim();
+            const args = ["stack", "init", ...(base ? ["--base", base] : []), ...branches];
+            plan = {
+              payload: { repo: rc.nameWithOwner, base: base ?? rc.defaultBranch ?? null, branches },
+              args,
+              previewLines: [
+                `Repo:      ${rc.nameWithOwner ?? "(current dir)"}`,
+                `Trunk:     ${base ?? `${rc.defaultBranch ?? "default"}   (repo default branch)`}`,
+                `Branches:  ${branches.join(" -> ")}  (bottom to top)`,
+                "Behavior:  creates missing branches, adopts existing ones, checks out the last branch, and enables git rerere.",
+              ],
+              warning: "This initializes local stack tracking, creates/checks out branches, and enables git rerere.",
+              successNote: "Stack initialized",
+            };
+            break;
+          }
+
+          case "stack_add": {
+            const branch = params.branch?.trim();
+            if (!branch) return bad("branch is required for action=stack_add.");
+            const missing = await checkStackInstalled(cwd, signal);
+            if (missing) return fin(missing.message, missing.status);
+            plan = {
+              payload: { repo: rc.nameWithOwner, currentBranch: rc.currentBranch ?? null, branch },
+              args: ["stack", "add", branch],
+              previewLines: [
+                `Repo:      ${rc.nameWithOwner ?? "(current dir)"}`,
+                `Current:   ${rc.currentBranch ?? "?"}`,
+                `New layer: ${branch}`,
+                "Behavior:  creates/checks out the new branch on top of the stack (uncommitted changes carry over; must run from the top branch or trunk).",
+              ],
+              warning: "This creates a new branch on top of the current stack and switches HEAD to it.",
+              successNote: "Branch added to stack",
+            };
+            break;
+          }
+
+          case "stack_checkout": {
+            const dir = params.direction?.trim().toLowerCase();
+            const branchTarget = params.branch?.trim();
+            const hasTarget = n !== undefined || !!branchTarget;
+            if (dir && hasTarget) return bad("direction cannot be combined with number or branch in action=stack_checkout.");
+            if (n !== undefined && branchTarget) return bad("Provide either number or branch, not both, in action=stack_checkout.");
+            if (!dir && !hasTarget)
+              return bad("action=stack_checkout requires one of direction (up|down|top|bottom|trunk), number, or branch.");
+            if (dir && !STACK_DIRECTIONS.includes(dir as any))
+              return bad(`direction must be one of: ${STACK_DIRECTIONS.join(" | ")} (got '${params.direction}').`);
+            const missing = await checkStackInstalled(cwd, signal);
+            if (missing) return fin(missing.message, missing.status);
+            const target = dir ?? n ?? branchTarget!;
+            const args = dir ? ["stack", dir] : ["stack", "checkout", (n ?? branchTarget)!];
+            plan = {
+              payload: { repo: rc.nameWithOwner, currentBranch: rc.currentBranch ?? null, target, isDirection: !!dir },
+              args,
+              previewLines: [
+                `Repo:      ${rc.nameWithOwner ?? "(current dir)"}`,
+                `Current:   ${rc.currentBranch ?? "?"}`,
+                dir ? `Direction: ${dir}` : `Target:    ${target}`,
+                "Behavior:  switches HEAD to the target layer (stack/PR targets may fetch branches from the remote).",
+              ],
+              warning: "This switches git HEAD (and may fetch stack branches from the remote).",
+              successNote: "Checked out stack target",
+            };
+            break;
+          }
+
+          case "stack_push": {
+            const { stack, failure } = await fetchStackView("stack_push", cwd, signal);
+            if (failure) return fin(failure.message, failure.status);
+            const active = stack!.branches.filter((b) => !b.isMerged && !b.isQueued);
+            if (!active.length) return bad("No active (unmerged, unqueued) branches to push in this stack.");
+            const remote = params.remote?.trim();
+            const args = ["stack", "push", ...(remote ? ["--remote", remote] : []), ...(params.no_atomic ? ["--no-atomic"] : [])];
+            plan = {
+              payload: {
+                repo: rc.nameWithOwner,
+                trunk: stack!.trunk,
+                branches: active.map((b) => b.name),
+                remote: remote ?? null,
+                noAtomic: !!params.no_atomic,
+              },
+              args,
+              previewLines: [
+                `Repo:      ${rc.nameWithOwner ?? "(current dir)"}`,
+                `Trunk:     ${stack!.trunk}`,
+                `Remote:    ${remote ?? "(auto-detected / remote.pushDefault)"}`,
+                `Atomic:    ${params.no_atomic ? "no (--no-atomic)" : "yes (default)"}`,
+                `Branches (${active.length}): ${active.map((b) => b.name).join(" -> ")}`,
+              ],
+              warning: "This pushes active stack branches to the remote using --force-with-lease.",
+              successNote: "Stack branches pushed",
+            };
+            break;
+          }
+
+          case "stack_submit": {
+            const { stack, failure } = await fetchStackView("stack_submit", cwd, signal);
+            if (failure) return fin(failure.message, failure.status);
+            const active = stack!.branches.filter((b) => !b.isMerged && !b.isQueued);
+            if (!active.length) return bad("All branches in this stack are already merged or queued — nothing to submit.");
+            const remote = params.remote?.trim();
+            const args = [
+              "stack",
+              "submit",
+              "--auto",
+              ...(params.open ? ["--open"] : []),
+              ...(remote ? ["--remote", remote] : []),
+              ...(params.no_atomic ? ["--no-atomic"] : []),
+            ];
+            plan = {
+              payload: {
+                repo: rc.nameWithOwner,
+                trunk: stack!.trunk,
+                branches: active.map((b) => ({ name: b.name, pr: b.pr?.number ?? null })),
+                open: !!params.open,
+                remote: remote ?? null,
+                noAtomic: !!params.no_atomic,
+              },
+              args,
+              previewLines: [
+                `Repo:      ${rc.nameWithOwner ?? "(current dir)"}`,
+                `Trunk:     ${stack!.trunk}`,
+                `Mode:      --auto (${params.open ? "ready for review via --open" : "new PRs created as DRAFT"})`,
+                `Remote:    ${remote ?? "(auto-detected / remote.pushDefault)"}`,
+                `Atomic:    ${params.no_atomic ? "no (--no-atomic)" : "yes (default)"}`,
+                "Layers (bottom to top):",
+                ...active.map((b) => `  - ${b.name}  ${b.pr ? `[PR #${b.pr.number}]` : "[new PR]"}`),
+                "Note:      titles/bodies are auto-generated by gh-stack (use pr_edit afterwards to customize).",
+              ],
+              warning: "This pushes active branches (--force-with-lease) and CREATES/UPDATES PUBLICLY VISIBLE STACKED PULL REQUESTS on GitHub.",
+              successNote: "Stack submitted",
+            };
+            break;
+          }
+
+          case "stack_sync": {
+            const { stack, failure } = await fetchStackView("stack_sync", cwd, signal);
+            if (failure) return fin(failure.message, failure.status);
+            const remote = params.remote?.trim();
+            const args = [
+              "stack",
+              "sync",
+              ...(params.prune ? ["--prune"] : []),
+              ...(remote ? ["--remote", remote] : []),
+              ...(params.accept_base_change ? ["--accept-base-change"] : []),
+              ...(params.no_atomic ? ["--no-atomic"] : []),
+            ];
+            plan = {
+              payload: {
+                repo: rc.nameWithOwner,
+                trunk: stack!.trunk,
+                branches: stack!.branches.map((b) => b.name),
+                prune: !!params.prune,
+                acceptBaseChange: !!params.accept_base_change,
+                remote: remote ?? null,
+                noAtomic: !!params.no_atomic,
+              },
+              args,
+              previewLines: [
+                `Repo:      ${rc.nameWithOwner ?? "(current dir)"}`,
+                `Trunk:     ${stack!.trunk}`,
+                `Branches:  ${stack!.branches.map((b) => b.name).join(" -> ") || "(none)"}`,
+                `Remote:    ${remote ?? "(auto-detected / remote.pushDefault)"}`,
+                `Prune:     ${params.prune ? "yes (--prune: deletes local merged branches)" : "no"}`,
+                `Accept base change: ${params.accept_base_change ? "yes" : "no"}`,
+                `Atomic:    ${params.no_atomic ? "no (--no-atomic)" : "yes (default)"}`,
+              ],
+              warning: params.prune
+                ? "This fetches remote changes, cascade-rebases stack branches, force-with-lease pushes, updates PR state, and DELETES local branches for merged PRs."
+                : "This fetches remote changes, cascade-rebases stack branches, force-with-lease pushes, and updates PR state on GitHub.",
+              successNote: "Stack synced",
+            };
+            break;
+          }
+
+          case "stack_rebase": {
+            const mode = (params.rebase_mode ?? "all").trim().toLowerCase();
+            if (!STACK_REBASE_MODES.includes(mode as any))
+              return bad(`rebase_mode must be one of: ${STACK_REBASE_MODES.join(" | ")} (got '${params.rebase_mode}').`);
+            const branch = params.branch?.trim();
+            const remote = params.remote?.trim();
+            if (mode === "continue" || mode === "abort") {
+              if (branch || params.no_trunk || remote || params.accept_base_change)
+                return bad(`rebase_mode="${mode}" cannot be combined with branch, no_trunk, remote, or accept_base_change.`);
+            }
+            const missing = await checkStackInstalled(cwd, signal);
+            if (missing) return fin(missing.message, missing.status);
+            const args =
+              mode === "continue" || mode === "abort"
+                ? ["stack", "rebase", `--${mode}`]
+                : [
+                    "stack",
+                    "rebase",
+                    ...(branch ? [branch] : []),
+                    ...(mode === "upstack" ? ["--upstack"] : []),
+                    ...(mode === "downstack" ? ["--downstack"] : []),
+                    ...(params.no_trunk ? ["--no-trunk"] : []),
+                    ...(params.accept_base_change ? ["--accept-base-change"] : []),
+                    ...(remote ? ["--remote", remote] : []),
+                  ];
+            plan = {
+              payload: {
+                repo: rc.nameWithOwner,
+                currentBranch: rc.currentBranch ?? null,
+                mode,
+                branch: branch ?? null,
+                noTrunk: !!params.no_trunk,
+                acceptBaseChange: !!params.accept_base_change,
+                remote: remote ?? null,
+              },
+              args,
+              previewLines: [
+                `Repo:      ${rc.nameWithOwner ?? "(current dir)"}`,
+                `Current:   ${rc.currentBranch ?? "?"}`,
+                `Mode:      ${mode}${branch ? ` (target: ${branch})` : ""}`,
+                ...(mode === "continue" || mode === "abort"
+                  ? []
+                  : [
+                      `No trunk:  ${params.no_trunk ? "yes (--no-trunk)" : "no (fetches and rebases onto trunk)"}`,
+                      `Accept base change: ${params.accept_base_change ? "yes" : "no"}`,
+                      `Remote:    ${remote ?? "(auto-detected)"}`,
+                    ]),
+              ],
+              warning:
+                mode === "abort"
+                  ? "This aborts the in-progress stack rebase and restores all stack branches to their pre-rebase refs."
+                  : "This rewrites local branch commit history via cascading git rebase across the stack.",
+              successNote: mode === "abort" ? "Stack rebase aborted" : mode === "continue" ? "Stack rebase continued" : "Stack rebased",
+            };
+            break;
+          }
+
+          case "stack_link": {
+            const targets = toArr(params.branches);
+            if (targets.length < 2)
+              return bad("branches must contain at least 2 items (branch names, PR numbers, PR URLs, or [stackNumber, ...items]) for action=stack_link.");
+            const missing = await checkStackInstalled(cwd, signal);
+            if (missing) return fin(missing.message, missing.status);
+            const base = params.base?.trim();
+            const remote = params.remote?.trim();
+            const args = [
+              "stack",
+              "link",
+              ...(base ? ["--base", base] : []),
+              ...(params.open ? ["--open"] : []),
+              ...(remote ? ["--remote", remote] : []),
+              ...(params.no_atomic ? ["--no-atomic"] : []),
+              ...targets,
+            ];
+            plan = {
+              payload: {
+                repo: rc.nameWithOwner,
+                base: base ?? null,
+                targets,
+                open: !!params.open,
+                remote: remote ?? null,
+                noAtomic: !!params.no_atomic,
+              },
+              args,
+              previewLines: [
+                `Repo:      ${rc.nameWithOwner ?? "(current dir)"}`,
+                `Trunk:     ${base ?? "(repo default branch)"}`,
+                `Targets:   ${targets.join(" -> ")}  (bottom to top)`,
+                `Ready:     ${params.open ? "yes (--open)" : "no (new PRs keep default state)"}`,
+                `Remote:    ${remote ?? "(auto-detected)"}`,
+                `Atomic:    ${params.no_atomic ? "no (--no-atomic)" : "yes (default)"}`,
+              ],
+              warning: "This pushes branch targets, creates missing PRs, updates PR base branches, and links them into a Stack on GitHub.",
+              successNote: "PRs linked into stack",
+            };
+            break;
+          }
+
+          case "stack_merge": {
+            if (n !== undefined && !/^[1-9]\d*$/.test(n))
+              return bad(`number for stack_merge must be a positive stack or PR number (got '${n}').`);
+            const method = params.merge_method?.trim().toLowerCase();
+            if (method && !["squash", "merge", "rebase"].includes(method))
+              return bad(`merge_method must be squash|merge|rebase (got '${params.merge_method}').`);
+            let mergeScopeLines: string[];
+            let prNumbers: number[] | null = null;
+            if (!n) {
+              const { stack, failure } = await fetchStackView("stack_merge", cwd, signal);
+              if (failure) return fin(failure.message, failure.status);
+              const unmerged = stack!.branches.filter((b) => !b.isMerged);
+              if (!unmerged.length) return bad("All branches in this stack are already merged.");
+              const withoutPr = unmerged.filter((b) => !b.pr);
+              if (withoutPr.length)
+                return bad(
+                  `Cannot merge current stack: branch(es) ${withoutPr.map((b) => b.name).join(", ")} have no PR yet. Run {"action":"stack_submit"} first.`,
+                );
+              prNumbers = unmerged.map((b) => b.pr!.number);
+              mergeScopeLines = [
+                `Target:    current stack on ${stack!.trunk} (${unmerged.length} unmerged PRs)`,
+                ...unmerged.map((b) => `  - #${b.pr!.number} ${b.name} [${b.pr!.state}]`),
+              ];
+            } else {
+              const missing = await checkStackInstalled(cwd, signal);
+              if (missing) return fin(missing.message, missing.status);
+              mergeScopeLines = [`Target:    #${n} (stack number or PR number — merges all unmerged PRs up to #${n})`];
+            }
+            const args = ["stack", "merge", ...(n ? [n] : []), "--yes", ...(method ? [`--${method}`] : [])];
+            plan = {
+              payload: { repo: rc.nameWithOwner, target: n ?? "current", prs: prNumbers, method: method ?? null },
+              args,
+              previewLines: [
+                `Repo:      ${rc.nameWithOwner ?? "(current dir)"}`,
+                ...mergeScopeLines,
+                `Method:    ${method ? `--${method}` : "(gh-stack default / last used)"}`,
+                "Note:      if the base branch uses a merge queue, the stack is queued and the queue picks the merge method.",
+              ],
+              warning:
+                "MERGING IS IRREVERSIBLE (ALL-OR-NOTHING): this merges the stacked PRs into the base branch (or queues them if a merge queue is configured). Cannot be undone with gh.",
+              successNote: "Stack merged",
+            };
+            break;
+          }
+
+          case "stack_unstack": {
+            if (n !== undefined && !/^[1-9]\d*$/.test(n))
+              return bad(`number for stack_unstack must be a positive stack number (got '${n}').`);
+            const missing = await checkStackInstalled(cwd, signal);
+            if (missing) return fin(missing.message, missing.status);
+            const args = ["stack", "unstack", ...(n ? [n] : []), ...(params.local ? ["--local"] : [])];
+            plan = {
+              payload: { repo: rc.nameWithOwner, stackNumber: n ?? null, local: !!params.local },
+              args,
+              previewLines: [
+                `Repo:      ${rc.nameWithOwner ?? "(current dir)"}`,
+                `Stack:     ${n ? `#${n}` : `(active stack for ${rc.currentBranch ?? "current branch"})`}`,
+                `Scope:     ${params.local ? "local tracking only (--local; GitHub stack untouched)" : "local tracking + GitHub stack grouping"}`,
+                "Note:      unstacking removes only the stack grouping — it never deletes pull requests or git branches.",
+              ],
+              warning: params.local
+                ? "This removes local stack tracking for this stack (GitHub PRs and branches remain untouched)."
+                : "This removes the stack grouping on GitHub and local stack tracking (PRs and git branches remain open).",
+              successNote: "Stack unstacked",
+            };
+            break;
+          }
+
           default:
             return bad(`Unhandled write action '${params.action}'.`);
         }
@@ -1516,9 +2100,23 @@ Every result ends with "gh_status:" — ok | preview_pending_approval | refused_
             const c = classify(r, params.action);
             return fin(`${plan.successNote ?? "Write"} FAILED — nothing may have changed.\n\n${c.message}`, c.status);
           }
+          const combined = (r.stdout + r.stderr).trim();
+          if (params.action === "stack_sync" && /sync aborted/i.test(combined)) {
+            return fin(
+              [
+                combined,
+                "",
+                "stack_sync aborted because local and remote stacks diverged (no changes were pushed or merged).",
+                "Recovery options:",
+                '  1. Keep remote stack: {"action":"stack_unstack","local":true} then {"action":"stack_checkout","number":<stack_or_pr_number>}',
+                '  2. Keep local stack:  {"action":"stack_unstack"} then {"action":"stack_init","branches":[...]} then {"action":"stack_submit"}',
+              ].join("\n"),
+              "error",
+            );
+          }
           return fin(
             [
-              `${plan.successNote}: ${(r.stdout + r.stderr).trim() || "(gh reported no output)"}`,
+              `${plan.successNote}: ${combined || "(gh reported no output)"}`,
               "",
               `Executed: gh ${plan.args.join(" ")}${plan.bodyStdin ? ` (body: ${plan.bodyStdin.length} chars via stdin)` : ""}`,
             ].join("\n"),
@@ -1596,12 +2194,20 @@ Every result ends with "gh_status:" — ok | preview_pending_approval | refused_
       }
     },
     renderCall(args: GhToolInput, theme) {
+      const branchesStr = toArr(args.branches).join("->");
       const bits = [
         args.repo,
         args.number !== undefined ? `#${args.number}` : undefined,
         args.workflow,
         args.job !== undefined ? `job ${args.job}` : undefined,
         args.failed_only ? "failed-only" : undefined,
+        args.direction,
+        args.rebase_mode,
+        args.branch,
+        branchesStr || undefined,
+        args.open ? "open" : undefined,
+        args.prune ? "prune" : undefined,
+        args.local ? "local" : undefined,
         args.query && `"${args.query}"`,
         args.base && args.head ? `${args.base}<-${args.head}` : args.base,
         args.title && `"${args.title.slice(0, 60)}"`,

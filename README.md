@@ -35,9 +35,10 @@ pi-plugins/
 │   ├── subagent/
 │   ├── token-stats/
 │   └── trello/
-├── tools/          # Standalone CLIs packaged as Claude Code skills (SKILL.md + script/)
+├── tools/          # Standalone CLIs and skills packaged for Claude Code & Antigravity
 │   ├── android-vqa/
 │   ├── datadog/
+│   ├── gh-stack/
 │   ├── jira/
 │   ├── slack/
 │   └── trello/
@@ -124,7 +125,7 @@ its own numbers.
 | `diff` | `diff` | `diff -u a b \| head` | 40 |
 | `env-info` | `env_info` | `which`, `command -v`, `env \| grep KEY` | 28 |
 | `archive-inspect` | `archive_inspect` | `unzip` + `javap` over gradle-cache jars | 24 |
-| `gh` | `gh` | `gh pr create/view/search/merge`, `gh run list/view/rerun` | 15 |
+| `gh` | `gh` | `gh pr create/view/search/merge`, `gh run list/view/rerun`, `gh stack ...` | 15 |
 | `android-vqa` | `android_vqa` | adb `screenrecord` + `uiautomator` + ffmpeg + mitmproxy shell scripts for validation GIFs | — |
 | `bash-guardrail` | *(no tool)* | intercepts leftover bash habits | — |
 
@@ -350,7 +351,7 @@ Use `./install.sh` to install plugins globally (`~/.pi/agent`) or locally into a
 # 6. Interactive wizard (prompts for scope, method, presets):
 ./install.sh
 
-# 7. Claude Code: tools/ (trello, jira, slack, datadog, android-vqa) -> ~/.claude/skills, claude/agents/ -> ~/.claude/agents,
+# 7. Claude Code: tools/ (trello, jira, slack, datadog, android-vqa, gh-stack) -> ~/.claude/skills, claude/agents/ -> ~/.claude/agents,
 #    APPEND_SYSTEM_PROMPT.md imported from ~/.claude/CLAUDE.md. Pi is skipped entirely.
 ./install.sh --claude
 ./install.sh --claude --tools jira,slack --agents researcher   # subset
@@ -360,8 +361,9 @@ Use `./install.sh` to install plugins globally (`~/.pi/agent`) or locally into a
 
 ### Tools for Claude Code
 
-Each directory in `tools/` is a Claude Code skill wrapping a standalone, zero-dependency
-Node 20+ CLI that talks to a third-party service:
+Each directory in `tools/` is a Claude Code skill (and also linkable into Antigravity's
+`~/.gemini/config/skills/`). Most wrap a standalone, zero-dependency Node 20+ CLI that talks
+to a third-party service (`tools/gh-stack/` wraps the native `github/gh-stack` `gh` extension):
 
 ```
 tools/<tool>/

@@ -19,6 +19,7 @@ own error text is surfaced with an explicit "run `gh auth login`" hint.
 ## Requirements
 
 - `gh` on `PATH` (`brew install gh`), authenticated once via `gh auth login`.
+- For `stack_*` actions: [`github/gh-stack`](https://github.com/github/gh-stack) installed (`gh extension install github/gh-stack`) and Git 2.36+.
 - No npm dependencies.
 
 Not installed / not authenticated / no GitHub remote are each detected and reported as their own
@@ -45,11 +46,11 @@ Every result ends with one machine-readable line:
 | param | used by | notes |
 |---|---|---|
 | `action` | all | see below |
-| `number` | pr_view, pr_diff, pr_checks, issue_view, pr_edit, pr_comment, pr_ready, pr_merge, issue_comment | PR/issue number, URL or branch. Omit for PR actions to use the current branch's PR |
-| `repo` | all | `OWNER/REPO` (`gh -R`); omit to use the cwd's repo |
+| `number` | pr_view, pr_diff, pr_checks, issue_view, pr_edit, pr_comment, pr_ready, pr_merge, issue_comment, stack_checkout, stack_merge, stack_unstack | PR/issue number, URL or branch. For `stack_*`: stack or PR number (`stack_checkout` also accepts PR URL). Omit for PR actions to use the current branch's PR |
+| `repo` | all (except `stack_*`) | `OWNER/REPO` (`gh -R`); omit to use the cwd's repo (`stack_*` always operates on local git in cwd) |
 | `state` | pr_list, search_* | `open` (default) \| `closed` \| `merged` \| `all` |
 | `author` | pr_list, search_* | login or `@me` |
-| `base` | pr_list (filter), pr_create/pr_edit (target branch) | pr_create default = repo default branch |
+| `base` | pr_list (filter), pr_create/pr_edit (target branch), stack_init, stack_link | pr_create default = repo default branch; trunk branch for `stack_init`/`stack_link` |
 | `head` | pr_list (filter), pr_create | pr_create default = current git branch |
 | `search` | pr_list | free-text qualifier string (`gh pr list --search`) |
 | `query` | search_prs, search_issues | split into argv words; `"quoted phrases"` are preserved |
@@ -57,7 +58,17 @@ Every result ends with one machine-readable line:
 | `body_limit` | pr_view, issue_view | body chars to include (default 3000, `0` omits the body) |
 | `patch` | pr_diff | `true` → raw patch (capped at 30 000 chars); default is a per-file +/− stat |
 | `workflow` | run_list (filter), workflow_run (required) | name, file name (`ci.yml`) or id |
-| `branch` | run_list, run_* resolution | default for `run_*` without `number`: the current git branch |
+| `branch` | run_list, run_* resolution, stack_add, stack_checkout, stack_rebase | default for `run_*` without `number`: the current git branch; target branch for `stack_*` |
+| `branches` | stack_init, stack_link | ordered branch names bottom-to-top (`stack_init`), or branch/PR/URL targets (`stack_link`, 2+) |
+| `direction` | stack_checkout | relative move: `up` \| `down` \| `top` \| `bottom` \| `trunk` |
+| `open` | stack_submit, stack_link | pass `--open` to mark PRs ready for review (default: new PRs in `stack_submit` are drafts) |
+| `remote` | stack_push, stack_submit, stack_sync, stack_rebase, stack_link | remote name (`--remote`) |
+| `no_atomic` | stack_push, stack_submit, stack_sync, stack_link | pass `--no-atomic` for partial branch pushes |
+| `prune` | stack_sync | pass `--prune` to delete local branches for merged PRs |
+| `accept_base_change` | stack_sync, stack_rebase | pass `--accept-base-change` when GitHub retargeted the stack base |
+| `no_trunk` | stack_rebase | pass `--no-trunk` to skip fetching/rebasing with trunk |
+| `rebase_mode` | stack_rebase | `all` (default) \| `upstack` \| `downstack` \| `continue` \| `abort` |
+| `local` | stack_unstack | pass `--local` to drop local tracking without touching GitHub |
 | `status` | run_list, run_* resolution | `queued`\|`in_progress`\|`completed`\|`success`\|`failure`\|`cancelled`\|`skipped`\|`timed_out`\|… (validated locally) |
 | `event` | run_list | `push`, `pull_request`, `schedule`, `workflow_dispatch`, … |
 | `job` | run_log, run_rerun | job **name** (case-insensitive, substring) or job `databaseId` |
@@ -67,7 +78,7 @@ Every result ends with one machine-readable line:
 | `title`, `body` | pr_create, pr_edit, pr_comment, issue_comment, pr_merge | plain text, newlines/backticks/quotes/emoji safe |
 | `draft` | pr_create | |
 | `reviewers`, `labels` | pr_create, pr_edit | string or array (comma-splitting supported) |
-| `merge_method` | pr_merge | `squash` (default) \| `merge` \| `rebase` |
+| `merge_method` | pr_merge, stack_merge | `squash` \| `merge` \| `rebase` (`pr_merge` defaults to `squash`; `stack_merge` defaults to `gh-stack` last used) |
 | `delete_branch` | pr_merge | delete head branch after merge |
 | `dry_run` | pr_create | `gh pr create --dry-run`; still needs approval, and gh may still push the head branch |
 | `confirm_token` | write actions | token from the preview of the **identical** payload |
@@ -75,9 +86,10 @@ Every result ends with one machine-readable line:
 ### Actions
 
 Read: `auth_status`, `repo_info`, `pr_list`, `pr_view`, `pr_diff`, `pr_checks`, `search_prs`,
-`search_issues`, `issue_view`, `run_list`, `run_view`, `run_log`, `workflow_list`.
+`search_issues`, `issue_view`, `run_list`, `run_view`, `run_log`, `workflow_list`, `stack_view`.
 Write: `pr_create`, `pr_edit`, `pr_comment`, `pr_ready`, `pr_merge`, `issue_comment`, `run_rerun`,
-`run_cancel`, `workflow_run`.
+`run_cancel`, `workflow_run`, `stack_init`, `stack_add`, `stack_checkout`, `stack_push`,
+`stack_submit`, `stack_sync`, `stack_rebase`, `stack_link`, `stack_merge`, `stack_unstack`.
 
 ```json
 {"action":"pr_view"}                                        // current branch's PR
@@ -132,6 +144,32 @@ Things it gets right that hand-written `gh run` calls usually do not:
 - Omitting `number` on any `run_*` action resolves the latest run of the current branch (optionally
   narrowed by `workflow`/`status`), and the preview states which run was picked.
 
+## Stacked PRs (gh-stack)
+
+Wraps [`github/gh-stack`](https://github.com/github/gh-stack) so stacked branch creation, submission,
+rebasing, syncing, and all-or-nothing stack merges go through the same non-interactive flags and
+preview/approval gate:
+
+```json
+{"action":"stack_init","branches":["auth","api","ui"]}
+{"action":"stack_view"}
+{"action":"stack_submit","open":true}
+{"action":"stack_checkout","direction":"down"}
+{"action":"stack_rebase","rebase_mode":"upstack"}
+{"action":"stack_sync","prune":true}
+{"action":"stack_merge","merge_method":"squash"}
+```
+
+Key behaviors:
+
+- **`stack_view` uses `gh stack view --json`**, rendering branches top-to-bottom with PR links and rebase status without opening the TUI.
+- **`stack_submit` always passes `--auto`** (new PRs default to draft; pass `open:true` for `--open` ready-for-review; customize titles/bodies afterwards via `pr_edit`).
+- **`stack_merge` always passes `--yes`** and refuses locally if any unmerged branch in the current stack has no PR yet.
+- **`stack_sync` checks for exit-0 `"Sync aborted"`** on local/remote stack divergence and reports `gh_status: error` with both recovery paths instead of falsely reporting success.
+- **Typed `gh-stack` exit codes** (`2` not in stack, `3` rebase conflict, `6` multi-stack disambiguation, `7` rebase in progress, `8` locked, `9` stacked PRs disabled, `10` interrupted `modify`) map to actionable recovery hints.
+- **`stack_*` actions operate on local git state in `cwd`**, so `repo:"OWNER/REPO"` is rejected, and `GH_STACK_NO_UPDATE_NOTIFIER=1` is set on every call.
+- **`gh stack modify` and `gh stack switch` are TUI-only** — use `stack_checkout` for navigation and `stack_unstack` + `stack_init` + `stack_submit` to restructure.
+
 ## Which bash idioms it replaces
 
 | bash | gh tool |
@@ -149,6 +187,11 @@ Things it gets right that hand-written `gh run` calls usually do not:
 | `gh run view <id> --log-failed \| tail -200` | `{"action":"run_log","number":<id>}` |
 | `gh run rerun <id> --failed` | `{"action":"run_rerun","number":<id>,"failed_only":true}` (+ approval) |
 | `gh workflow run deploy.yml --ref main -f env=staging` | `{"action":"workflow_run",...}` (+ approval) |
+| `gh stack view --json` / `gh stack view --short` | `{"action":"stack_view"}` |
+| `gh stack init a b` / `gh stack add c` | `{"action":"stack_init","branches":["a","b"]}`, `{"action":"stack_add","branch":"c"}` (+ approval) |
+| `gh stack submit --auto --open` | `{"action":"stack_submit","open":true}` (+ approval) |
+| `gh stack sync --prune` / `gh stack rebase --upstack` | `{"action":"stack_sync","prune":true}`, `{"action":"stack_rebase","rebase_mode":"upstack"}` (+ approval) |
+| `gh stack merge 7 --yes --squash` | `{"action":"stack_merge","number":7,"merge_method":"squash"}` (+ approval) |
 
 ## The approval gate (and why the bash guard exists)
 
@@ -220,6 +263,7 @@ re-ran `gh pr create --body "..."` through the `bash` tool and created the PR an
 ```bash
 node extensions/gh/ui-approval.test.mjs   # interactive write path asks exactly once
 node extensions/gh/ci.test.mjs            # 47 assertions: CI reads, argv shapes, preview gate
+node extensions/gh/stack.test.mjs         # stacked PR reads, writes, exit codes, bash guard
 ```
 
 `ci.test.mjs` is network-free: it puts a fake `gh`/`git` first on `PATH` and asserts both the
