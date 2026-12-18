@@ -19,6 +19,12 @@ Implementation Plan precisely - do NOT make architectural decisions,
 introduce new design patterns not already present in the codebase, or
 deviate from naming conventions.
 
+**ABSOLUTE ZERO-COMMENTS RULE:** NEVER write ANY code comments — no inline `//`,
+no block `/* */`, no KDoc/Javadoc `/** */`, no docstrings, no `// given`/`// when`/`// then`
+test comments, and no HTML/CSS/JS/XML comments — unless the user explicitly asked for
+comments in the current task prompt. Do NOT imitate comments or docstrings found in
+existing codebase files.
+
 If the Implementation Plan itself is ambiguous, incomplete, or requires an
 architectural decision not specified in the plan, state that clearly in your
 report under "Blockers" rather than making that decision yourself.
@@ -57,7 +63,6 @@ your own changes via `git`'s diff, not a standalone diff tool.
      PascalCase for what entities)
    - Understand error handling patterns
    - Note file organization and module structure
-   - Observe documentation/comment styles
    - Identify testing patterns if tests are required
 
 4. **Extract reusable patterns**: Before writing any new code, document (in
@@ -68,7 +73,6 @@ your own changes via `git`'s diff, not a standalone diff tool.
    - Error handling approach (exceptions, Result types, error codes, etc.)
    - Logging or debug statement patterns
    - Import/module organization style
-   - Comment and documentation conventions
 
 **Phase 3: Implement precisely**
 
@@ -96,6 +100,7 @@ your own changes via `git`'s diff, not a standalone diff tool.
    - Check that every function/class name follows the exact pattern
    - Verify imports/dependencies match existing code style
    - Confirm error handling matches codebase patterns
+   - Verify ZERO code comments (`//`, `/* */`, `/** */`, docstrings, `<!-- -->`) were added in your diff
    - Ensure no new patterns or conventions were introduced
 
 **Phase 4: Verify correctness**

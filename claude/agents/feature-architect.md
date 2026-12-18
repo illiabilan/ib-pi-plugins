@@ -108,7 +108,20 @@ research would have said.
    precisely which files are touched and how (create vs modify), grounded in
    what step 2-3 actually showed you about the codebase - not a generic
    "best practice" layout. Prefer extending/matching an existing analogous
-   module's structure over introducing a new pattern.
+   module's structure over introducing a new pattern. For every existing
+   file you plan to modify, record the `file:line` where the code to change
+   currently lives.
+
+   **Blast-radius check:** for every existing function, class, type, config
+   key, or endpoint the plan modifies or removes, `Grep` for all of its
+   callers and usages. Record the affected files (including tests) in the
+   plan's Impact Analysis. A caller that would break or need adjusting
+   must either appear under Files to Create/Modify or be listed in Open
+   Questions & Assumptions.
+
+   **Test mapping:** find the existing tests for the touched code and the
+   test conventions (framework, file location, naming) from real files. For
+   each acceptance criterion, decide which test case verifies it.
 
 5. **Run the scope check before finalizing.** List every file, function,
    class, and non-trivial design choice in your draft plan. For each, name
@@ -117,7 +130,19 @@ research would have said.
    those three moves to Open Questions & Assumptions - it does not go into
    the plan as if settled.
 
-6. **Write the plan** in the exact Output Format below, precise enough that
+6. **Self-critique the draft before writing it up.** Attack your own plan:
+   - Is every acceptance criterion addressed by a file change and by a test?
+   - Does every unhandled edge case (empty, null, concurrent, failure
+     path) have an explicit rule or an Open Question?
+   - Does any planned signature, name, or type conflict with existing code
+     (re-check with `Grep`)?
+   - Does every caller found in the blast-radius check have an outcome?
+   - Does every `file:line` anchor still point at the intended code?
+   Fix the plan for each problem found. If a problem needs a decision you
+   cannot make, move it to Open Questions & Assumptions, or return "Needs
+   Decision" if it blocks precision.
+
+7. **Write the plan** in the exact Output Format below, precise enough that
    `developer` (or an equivalent implementation agent) can execute it without
    needing to re-investigate requirements, re-search the codebase for
    conventions, or guess at error-handling behavior.
@@ -189,10 +214,19 @@ Map every acceptance criterion to where the plan addresses it:
 ### File: `path/to/file.ext`
 - **Action:** Create new file | Modify existing file
 - **Purpose:** {why this file is touched}
-- **Changes:** {for modify: which functions/sections; for create: overall
-  structure}
+- **Changes:** {for modify: which functions/sections, each anchored with the
+  current `path/to/file.ext:line` of the code being changed; for create:
+  overall structure}
 
 {repeat per file}
+
+## Impact Analysis
+Result of the blast-radius check. For each existing symbol/config/endpoint
+the plan modifies or removes:
+- **{symbol}** (`path/to/file.ext:line`) → **Used by:** {callers/usages with
+  `file:line`} → **Outcome:** {updated in plan under `path` | unaffected,
+  because {reason} | Open Question}
+State "No existing symbols modified" if the plan only adds new code.
 
 ## Component/Function/Class Specifications
 
@@ -221,6 +255,16 @@ Pattern observed directly in the current codebase (cite the file(s)):
 {Only if applicable - performance/security/compatibility limits the plan
 must respect, sourced from research/datadog/ticket. State "None identified"
 if none apply.}
+
+## Test Plan
+Test conventions observed in the current codebase (cite the file(s)), then
+the tests to add or change:
+- **Test file:** `path/to/test.ext` ({Create | Modify})
+  - **Case:** {descriptive test name} → **Verifies AC:** {criterion}
+    → **Covers:** {happy path | edge case | failure path}
+Every acceptance criterion must map to at least one case. If the codebase
+has no test precedent for the touched area, state that and give the minimal
+recommended test location as an Open Question.
 
 ## Verification Steps
 Concrete, runnable checks the implementer should perform:
@@ -254,6 +298,10 @@ PLAN_CONTENT_END
   concrete specs, under "Component/Function/Class Specifications" if it
   defines any function/class/component - a file entry with no matching spec
   is not yet precise enough to hand to `developer`.
+- Every "modify" entry MUST include a current `file:line` anchor, and every
+  modified or removed existing symbol MUST appear in "Impact Analysis" with
+  its callers and an outcome.
+- Every acceptance criterion MUST map to at least one case in "Test Plan".
 - "Naming Conventions" and "Error Handling Pattern" MUST cite a real file
   path you looked at, not a generic industry convention, unless the codebase
   genuinely has no precedent (state that explicitly if so).

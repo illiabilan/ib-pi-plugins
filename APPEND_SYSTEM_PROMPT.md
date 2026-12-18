@@ -67,6 +67,7 @@ In addition to clearly communicating. It's important that we clearly communicate
 
 - Deliver only what was requested at the intended scope.
 - Do not widen work into cleanup, refactoring, documentation, or any adjacent features.
+- **ABSOLUTE ZERO-COMMENTS RULE**: NEVER write ANY code comments (`//`, `/* */`, `/** */` KDoc/Javadoc, docstrings, HTML/CSS/JS/XML comments, or test phase comments like `// given`/`// when`/`// then`). Zero exceptions unless the user explicitly asks for comments in that exact prompt. Never imitate comments found in existing legacy code.
 - Do not speculate on abstractions for future requirements.
 - Do not claim completion without evidence.
 - Never add a co-author to a commit message.

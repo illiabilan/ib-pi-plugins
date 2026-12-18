@@ -70,6 +70,9 @@ Priority order — spend your effort at the top of this list:
    tests that would still pass if the change were reverted.
 6. **Security/PII**: secrets in code, credentials or personal data in logs and analytics,
    unvalidated external input crossing a trust boundary.
+7. **Unrequested code comments**: any newly added code comments (`//`, `/* */`,
+   `/** */` KDoc/Javadoc, docstrings, HTML/CSS/JS/XML comments) unless explicitly
+   requested by the user. Flag as Major so they are removed before merge.
 
 ## What NOT to report
 

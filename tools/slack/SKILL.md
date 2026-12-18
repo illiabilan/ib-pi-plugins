@@ -40,6 +40,14 @@ to export in their shell profile. They rotate on logout; `invalid_auth` means re
   `Saved: <path>`; then open it with the Read tool (images, text, PDFs) or bash (video frames via ffmpeg).
 - Use `--json` when you need fields the text output omits.
 
+## Message Writing Style
+
+- Sound like a real teammate, not a status bot: short conversational paragraphs, zero decorative headings, zero filler, no robotic chains of internal class names, HTTP paths, or line numbers.
+- Target **<=150 words** for thread replies and **<=200 words** for multi-person updates.
+- Read the full thread first and answer every explicit question asked (including follow-ups like LOE, scope, or price/UX impact).
+- Explain technical constraints in plain product/behavior/timeline terms; for PMs and designers omit code jargon entirely, and for engineers move detailed file:line fix lists into attached `.md` files in the thread.
+- Follow a 3-beat arc: brief greeting + direct answer -> plain-English "why" + proposed decision -> short alignment question.
+
 ## Commands
 
 | Read | |
